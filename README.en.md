@@ -24,9 +24,12 @@ docker compose run --rm app php hash.php "Example text" 32
 ```
 
 The CLI defaults to 128 bits. The optional second argument accepts `32` or
-`128`. In PHP, both methods of [`Hash\SimpleHash`](src/SimpleHash.php) read a
-string as raw bytes, including empty strings and embedded zero bytes. For
-text, the encoding determines which bytes are hashed.
+`128`. For inputs containing a zero byte, use the PHP API directly because
+command-line arguments cannot contain that byte.
+
+Both methods of [`Hash\SimpleHash`](src/SimpleHash.php) read strings as raw
+bytes and accept empty strings. For text, the encoding determines which
+bytes are hashed.
 
 | Method | Return value |
 | --- | --- |
@@ -45,8 +48,9 @@ and multiplication. Both variants use the low 32 bits of the byte count.
 - **32 bits.** XOR the state with the byte count to get `y`. Return
   `avalanche(y) ^ y` in hexadecimal.
 - **128 bits.** Process every byte in four states with different starting
-  values. Save the states, then mix them together using rotations, modular
-  addition, and XOR. XOR each mixed state with the byte count, apply
+  values. Save the states, then mix them using rotations, modular addition,
+  and XOR. Each update uses the latest values of the other states.
+  XOR each mixed state with the byte count, apply
   `avalanche`, and XOR the result with the corresponding saved state.
   Concatenate the four hexadecimal results in order.
 
@@ -54,7 +58,9 @@ and multiplication. Both variants use the low 32 bits of the byte count.
 
 The [documented run](README.md#результаты-измерений) with `seed=1` recorded
 238 collisions for the 32-bit variant on one million distinct random inputs.
-This exceeds the project's limit of 237.83, so levels 4 and 6 failed.
+This exceeds the project's limit of 237.83. In a full run, level 6 reuses
+the 32-bit collision count from level 4, so the same result caused both
+levels to fail.
 
 The [security review](docs/security-review.md) demonstrates a 32-bit collision.
 It did not search for collisions in the full 128-bit output. Neither output
