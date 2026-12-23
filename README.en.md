@@ -79,13 +79,22 @@ The uniform model gives `E(C) = n × (n − 1) / (2 × 2^32)`, about **116.42**
 for one million inputs. The two-sided Poisson approximation gives `p ≈ 0.343`
 for the sum of pairs.
 
+Three further samples of 500,000 unique inputs produced **28, 29 and 39**
+colliding pairs for the 32-bit method, with **29.10** expected per sample
+(`p ≈ 0.378` for the sum). The 128-bit method produced zero pairs, as
+expected at that sample size.
+
 At seed 1, all six test levels passed. The 32-bit output changed an average
-of 50.05% of its bits in both avalanche scenarios. The χ² statistic for
-the 256 output buckets was 239.24, within the project threshold of 408.50.
-On 32-byte inputs, the study measured a median of about **98,612 hashes/s**
-using Docker, PHP 8.3.38 CLI and an Intel Core i5-8350U. The release check
-through the public method measured **83,125 hashes/s** at the same input
-length. Rates depend on the machine, input length and PHP version.
+of **50.05%** of its bits in both standard avalanche scenarios. In the
+additional checks on 2-, 8-, 32- and 64-byte inputs, per-bit flip
+probabilities ranged from **0.4786 to 0.5262** for 32 bits and from
+**0.4738 to 0.5254** for 128 bits. The maximum absolute pairwise output-bit
+correlations on 100,000 inputs were **0.0092** and **0.0129**, respectively.
+
+On 32-byte inputs, the median public API rates were **79,143 hashes/s** for
+32 bits and **38,931 hashes/s** for 128 bits. These are medians of five runs
+in Docker with PHP 8.3.38 CLI on an Intel Core i5-8350U. Results depend on
+the machine, input length and PHP version.
 
 ## Run the checks
 
@@ -96,17 +105,22 @@ docker compose run --rm app php tests/check-metrics.php
 docker compose run --rm app php security.php --step=1
 docker compose run --rm app php security.php --step=2
 docker compose run --rm app php security.php --step=3
+docker compose run --rm app php tests/measure-outputs.php counts 32 --quick
 ```
 
 The three `security.php` steps measure performance, reproduce the held-out
 collision counts and verify arithmetic and compression, respectively.
+The optional output study also supports `sac` and `bench`, and accepts
+either `32` or `128`. Omit `--quick` to reproduce the full measurements.
 
 ## Limits
 
-Cryptographic strength has not been established. Ambiguity of the final
-state describes how information is lost. Preimage resistance, state recovery
-cost and length extension are separate questions that were not evaluated
-for this 32-bit formula. [Scope of the checks](docs/security-review.md)
+Cryptographic strength and computational one-wayness have not been
+established. The balance proof covers the full input space of the 32-bit
+finalizer. The measured correlations describe output bits on a particular
+sample. The independence of the internal states, effective state width,
+and resistance to preimages, second preimages, structural collisions and
+length extension remain unestablished. [Scope of the checks](docs/security-review.md)
 
 ## License
 
