@@ -20,19 +20,23 @@ class SimpleHash
         0xE2F47C31,
     ];
 
-    // Обрабатываем каждый байт входа и возвращаем ровно восемь hex-цифр.
+    // Поглощаем каждый байт в двух дорожках, чтобы смешать их в финале.
     public function get32bit(string $str): string
     {
-        $state = $this->initState();
+        $first = $this->initState(0);
+        $second = $this->initState(1);
         $length = strlen($str);
 
         for ($i = 0; $i < $length; $i++) {
-            $state = $this->absorbByte($state, ord($str[$i]));
+            $byte = ord($str[$i]);
+            $first = $this->absorbByte($first, $byte);
+            $second = $this->absorbByte($second, $byte);
         }
 
-        $y = $state ^ ($length & self::MASK32);
+        // Берём одно 32-битное слово из двух состояний и учитываем длину.
+        $mixed = ($first + $this->rotl32($second, 7)) & self::MASK32;
 
-        return $this->toHex($this->feedForward($this->avalanche($y), $y));
+        return $this->toHex($this->mixFinal($mixed, $length));
     }
 
     // Смешиваем четыре состояния с разными началами перед их финализацией.
@@ -121,10 +125,7 @@ class SimpleHash
         return $this->avalanche($state ^ ($length & self::MASK32));
     }
 
-    // Единственное место, где информация теряется намеренно: XOR возвращает
-    // в результат исходное состояние, поэтому «выход = f(x) ^ x» нельзя решить
-    // последовательным применением обратных операций к f.
-    // Делаем это один раз в конце: в каждом раунде обратная связь лишила бы его биективности.
+    // Возвращаем в выход исходное состояние через XOR с финализованным значением.
     private function feedForward(int $mixed, int $original): int
     {
         return $mixed ^ $original;

@@ -2,9 +2,9 @@
 
 [Full documentation in Russian](README.md)
 
-SimpleHash is an educational PHP project for exploring how a hash function
-mixes bytes. Its experiments measure determinism, the effect of flipping one
-input bit, collisions, and output distribution.
+SimpleHash is an educational and research project in PHP. It explores how a
+hash function mixes bytes and how to measure determinism, avalanche, collisions,
+and output distribution.
 
 **Use it for experiments only.** Neither variant is suitable for production
 security tasks such as password storage, digital signatures, or authentication.
@@ -20,7 +20,7 @@ docker compose run --rm app php hash.php "Example text"
 # 6681c9e050e6fec0a47743dda44aba10
 
 docker compose run --rm app php hash.php "Example text" 32
-# 0152259d
+# 82d8d2aa
 ```
 
 The CLI defaults to 128 bits. The optional second argument accepts `32` or
@@ -36,7 +36,9 @@ bytes are hashed.
 | `get32bit(string): string` | 8 lowercase hex digits |
 | `get128bit(string): string` | 32 lowercase hex digits |
 
-Both preserve leading zeros, as in `0152259d` above.
+Both preserve leading zeros. For example, the 32-bit hash of `zero-6` is `0b4fa7ae`.
+32-bit hash values are incompatible with previous versions. Recompute them
+from the original data. The 128-bit algorithm is unchanged.
 
 ## How it works
 
@@ -45,8 +47,9 @@ by an odd constant modulo 2³², rotates it left by 13 bits, then XORs it with
 a copy shifted right by 15 bits. The finalizer uses two rounds of XOR shifts
 and multiplication. Both variants use the low 32 bits of the byte count.
 
-- **32 bits.** XOR the state with the byte count to get `y`. Return
-  `avalanche(y) ^ y` in hexadecimal.
+- **32 bits.** Process each byte in two states with different starting values.
+  Add the second state rotated left by 7 to the first modulo 2³². XOR the
+  sum with the byte count, apply `avalanche`, and return it in hexadecimal.
 - **128 bits.** Process every byte in four states with different starting
   values. Save the states, then mix them using rotations, modular addition,
   and XOR. Each update uses the latest values of the other states.
@@ -54,17 +57,56 @@ and multiplication. Both variants use the low 32 bits of the byte count.
   `avalanche`, and XOR the result with the corresponding saved state.
   Concatenate the four hexadecimal results in order.
 
-## Known limitations
+The byte round and `avalanche` are bijective on a 32-bit word. An odd
+multiplier has an inverse modulo 2³², a rotation can be undone by rotating
+in the opposite direction, and a right-shift XOR determines bits from high
+to low.
 
-The [documented run](README.md#результаты-измерений) with `seed=1` recorded
-238 collisions for the 32-bit variant on one million distinct random inputs.
-This exceeds the project's limit of 237.83. In a full run, level 6 reuses
-the 32-bit collision count from level 4, so the same result caused both
-levels to fail.
+For a fixed length and second state, the 32-bit compression adds a fixed
+value modulo 2³². Adding that value, XORing the length and applying
+`avalanche` are permutations of the first word. Each output therefore
+corresponds to one first state for each of the 2³² second states. This
+proves that the compression is balanced on the full state space and that
+the output cannot identify the original pair uniquely. The states
+reachable from actual inputs need not be uniformly distributed.
 
-The [security review](docs/security-review.md) demonstrates a 32-bit collision.
-It did not search for collisions in the full 128-bit output. Neither output
-length nor statistical tests establish cryptographic strength.
+## Measured results
+
+The study used 60 seeds and nine input types, with one million distinct inputs
+per dataset and seed. Over 20 held-out random datasets the 32-bit method
+produced a mean of **114.10 colliding pairs** and a maximum of **130**.
+The uniform model gives `E(C) = n × (n − 1) / (2 × 2^32)`, about **116.42**
+for one million inputs. The two-sided Poisson approximation gives `p ≈ 0.343`
+for the sum of pairs.
+
+At seed 1, all six test levels passed. The 32-bit output changed an average
+of 50.05% of its bits in both avalanche scenarios. The χ² statistic for
+the 256 output buckets was 239.24, within the project threshold of 408.50.
+On 32-byte inputs, the study measured a median of about **98,612 hashes/s**
+using Docker, PHP 8.3.38 CLI and an Intel Core i5-8350U. The release check
+through the public method measured **83,125 hashes/s** at the same input
+length. Rates depend on the machine, input length and PHP version.
+
+## Run the checks
+
+```sh
+docker compose run --rm app php run.php --seed=1
+docker compose run --rm app php tests/check-cli.php
+docker compose run --rm app php tests/check-metrics.php
+docker compose run --rm app php security.php --step=1
+docker compose run --rm app php security.php --step=2
+docker compose run --rm app php security.php --step=3
+```
+
+The three `security.php` steps measure performance, reproduce the held-out
+collision counts and verify arithmetic and compression, respectively.
+
+## Limits
+
+Cryptographic strength has not been established. Ambiguity of the final
+state describes how information is lost. Preimage resistance, state recovery
+cost and length extension are separate questions that were not evaluated
+for this 32-bit formula. [Scope of the checks](docs/security-review.md)
 
 ## License
 

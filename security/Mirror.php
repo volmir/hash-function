@@ -52,19 +52,28 @@ final class Mirror
         printf("Зеркало: %d векторов, %d/%d совпадений с публичным API и эталонами.\n", count($vectors), $checks, count($vectors) * 2);
     }
 
-    // Обрабатываем каждый байт входа и возвращаем ровно восемь hex-цифр.
+    // Поглощаем каждый байт в двух дорожках, чтобы смешать их в финале.
     public function get32bit(string $str): string
     {
-        $state = $this->initState();
+        $first = $this->initState(0);
+        $second = $this->initState(1);
         $length = strlen($str);
 
         for ($i = 0; $i < $length; $i++) {
-            $state = $this->absorbByte($state, ord($str[$i]));
+            $byte = ord($str[$i]);
+            $first = $this->absorbByte($first, $byte);
+            $second = $this->absorbByte($second, $byte);
         }
 
-        $y = $state ^ ($length & self::MASK32);
+        return $this->toHex($this->final32($first, $second, $length));
+    }
 
-        return $this->toHex($this->feedForward($this->avalanche($y), $y));
+    // Даём проверкам доступ к текущему сжатию двух состояний.
+    public function final32(int $first, int $second, int $length): int
+    {
+        $mixed = ($first + $this->rotl32($second, 7)) & self::MASK32;
+
+        return $this->mixFinal($mixed, $length);
     }
 
     // Смешиваем четыре состояния с разными началами перед их финализацией.
@@ -153,10 +162,7 @@ final class Mirror
         return $this->avalanche($state ^ ($length & self::MASK32));
     }
 
-    // Единственное место, где информация теряется намеренно: XOR возвращает
-    // в результат исходное состояние, поэтому «выход = f(x) ^ x» нельзя решить
-    // последовательным применением обратных операций к f.
-    // Делаем это один раз в конце: в каждом раунде обратная связь лишила бы его биективности.
+    // Возвращаем в выход исходное состояние через XOR с финализованным значением.
     public function feedForward(int $mixed, int $original): int
     {
         return $mixed ^ $original;

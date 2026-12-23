@@ -3,47 +3,65 @@
 namespace Security;
 
 use Hash\SimpleHash;
+use Tests\DataSets;
 
 class Step2
 {
-    public function __construct(private Step1 $step1)
-    {
-    }
-
+    // Считаем повторы и пары только на контрольных случайных наборах.
     public function run(): bool
     {
-        echo "\nШаг 2. Поиск коллизии 32 бит\n";
+        echo "\nШаг 2. Коллизии get32bit() на контрольной серии\n";
         $hash = new SimpleHash();
-        $seen = [];
-        $start = microtime(true);
-        for ($i = 0; ; $i++) {
-            $input = 'x' . $i;
-            $value = $hash->get32bit($input);
-            if (isset($seen[$value])) {
-                $first = $seen[$value];
-                break;
-            }
-            $seen[$value] = $input;
-        }
-        $elapsed = microtime(true) - $start;
-        $attempts = $i + 1;
-        printf("Первый вход: %s (hex: %s)\n", $first, bin2hex($first));
-        printf("Второй вход: %s (hex: %s)\n", $input, bin2hex($input));
-        printf("Общий хеш: %s; попыток: %d; время: %.3f с.\n", $value, $attempts, $elapsed);
-        $firstHash = $hash->get32bit($first);
-        $secondHash = $hash->get32bit($input);
-        $valid = $first !== $input && $firstHash === $value && $secondHash === $value;
-        printf("Проверка публичным get32bit(): %s и %s — %s.\n", $firstHash, $secondHash, $valid ? 'совпадают' : 'ошибка');
+        $count = DataSets::COLLISION_SETS['random']['count'];
+        $seeds = range(201, 220);
+        $expected = $count * ($count - 1) / (2 * 2 ** 32);
+        $pairCounts = [];
 
-        $expected = sqrt(M_PI / 2 * 2 ** 32);
-        printf("Для идеального равномерного хеша ожидание: √(π/2 · 2³²) = √(π/2 · 4 294 967 296) ≈ %.0f попыток; фактически %d (%.2f от ожидания).\n", $expected, $attempts, $attempts / $expected);
-        echo "Это примерно в 52 тысячи раз меньше 2³²: каждый новый хеш сравнивается со всеми предыдущими, поэтому число пар растёт примерно как n²/2.\n";
-        echo "Односторонний финал от коллизий не защищает. Для идеального хеша общий масштаб поиска определяется длиной выхода; недостатки конструкции могут снизить цену.\n";
-        echo "128 бит: коллизию не ищем; идеальный масштаб 2⁶⁴ ≈ 1,845·10¹⁹ попыток. Скорость измеряется методом шага 1 на входе длиной 12 байт.\n";
-        $rate = $this->step1->measureRate(128);
-        $seconds = 2 ** 64 / $rate;
-        printf("При скорости %s хешей/с это ≈ %.3g секунд, или %.3g лет на одном устройстве.\n", number_format($rate, 0, ',', ' '), $seconds, $seconds / (365.25 * 24 * 3600));
-        echo "Это оценка для идеального хеша, а не доказательство стойкости SimpleHash; скорость зависит от входа и окружения.\n";
-        return $valid;
+        foreach ($seeds as $seed) {
+            $seen = [];
+            $pairs = 0;
+            foreach (DataSets::inputs('random', $count, $seed) as $input) {
+                $key = (int) hexdec($hash->get32bit($input));
+                $previous = $seen[$key] ?? 0;
+                $pairs += $previous;
+                $seen[$key] = $previous + 1;
+            }
+            $repeats = $count - count($seen);
+            $pairCounts[] = $pairs;
+            printf("seed=%d, входов %d, повторов %d, пар %d.\n", $seed, $count, $repeats, $pairs);
+        }
+
+        $total = array_sum($pairCounts);
+        $p = $this->poissonP($total, count($seeds) * $expected);
+        printf("Пар на выборку: среднее %.2f, минимум %d, максимум %d, ожидание %.2f.\n",
+            $total / count($seeds), min($pairCounts), max($pairCounts), $expected);
+        printf("Двусторонний p для суммы пар в приближении Пуассона: %.3f.\n", $p);
+
+        return true;
+    }
+
+    // Находим вероятность наблюдённого счётчика в логарифмах и суммируем меньший хвост.
+    private function poissonP(int $observed, float $expected): float
+    {
+        $logFactorial = 0.0;
+        for ($i = 2; $i <= $observed; $i++) {
+            $logFactorial += log($i);
+        }
+        $probability = exp($observed * log($expected) - $expected - $logFactorial);
+        $tail = $probability;
+
+        if ($observed <= $expected) {
+            for ($i = $observed; $i > 0; $i--) {
+                $probability *= $i / $expected;
+                $tail += $probability;
+            }
+        } else {
+            for ($i = $observed + 1; $probability > $tail * 1e-15; $i++) {
+                $probability *= $expected / $i;
+                $tail += $probability;
+            }
+        }
+
+        return min(1.0, 2 * $tail);
     }
 }
