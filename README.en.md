@@ -8,7 +8,7 @@ SimpleHash's cryptographic security has not been established. Password storage, 
 
 ## Run
 
-Docker and Docker Compose are required. The image includes 64-bit PHP 8.5 CLI and the GMP extension for exact integer arithmetic. PHP has a 512 MiB memory limit in the image.
+Docker and Docker Compose are required. The image includes 64-bit PHP 8.5 CLI and the GMP extension for exact integer arithmetic. PHP has a 512 MiB memory limit in the image. The CLI accepts only the input string.
 
 ```bash
 docker compose build app
@@ -19,7 +19,9 @@ docker compose run --rm app php hash.php "Example text"
 fd194db4c6accdb44671c5ac3b61476a
 ```
 
-PHP callers can load the class through `autoload.php`.
+### PHP API
+
+Load the class through `autoload.php` and call `get128bit(string): string`.
 
 ```php
 require 'autoload.php';
@@ -28,6 +30,8 @@ echo $hash->get128bit('Example text');
 ```
 
 Inputs are byte strings, including binary data and UTF-8. Outputs are lowercase hexadecimal strings of exactly 32 digits, including leading zeroes.
+
+Hashes computed with the previous algorithm are incompatible with the current one. Recompute them from the original inputs.
 
 ## Algorithm
 
@@ -64,7 +68,3 @@ docker compose run --rm app php tests/measure-outputs.php counts 128 --quick
 ## Results
 
 The reference run in Docker with PHP 8.5.13 and GMP 6.3.0 passed all six levels. No full 128-bit collisions were observed within any of the five test sets, which contained 4,002,049 inputs in total. The library implementations of xxHash128, MD5, and SHA-256 were substantially faster in benchmarks on one machine. The comparison reflects implementation differences between PHP with GMP and C. SimpleHash is intended for education. [Detailed measurements and methodology](docs/security-review.md#результаты-проверок)
-
-## Compatibility
-
-Previously computed 32- and 128-bit hashes are incompatible with the current algorithm. Recompute them from the original inputs. The `get32bit()` method was removed. The sole public hashing method is `get128bit(string): string`. The CLI accepts only the input string.
