@@ -10,7 +10,7 @@ class Step2
     // Считаем повторы и пары только на контрольных случайных наборах.
     public function run(): bool
     {
-        echo "\nШаг 2. Коллизии get32bit() на контрольной серии\n";
+        echo "\nШаг 2. Коллизии префиксов на контрольной серии\n";
         $hash = new SimpleHash();
         $count = DataSets::COLLISION_SETS['random']['count'];
         $seeds = range(201, 220);
@@ -18,17 +18,15 @@ class Step2
         $pairCounts = [];
 
         foreach ($seeds as $seed) {
-            $seen = [];
-            $pairs = 0;
-            foreach (DataSets::inputs('random', $count, $seed) as $input) {
-                $key = (int) hexdec($hash->get32bit($input));
-                $previous = $seen[$key] ?? 0;
-                $pairs += $previous;
-                $seen[$key] = $previous + 1;
+            $results = \Tests\Metrics::collisionWidths($hash->get128bit(...), [32, 128], $seed, [
+                'random' => DataSets::COLLISION_SETS['random'],
+            ]);
+            foreach ($results as $bits => $result) {
+                $row = $result['sets']['random'];
+                printf("seed=%d, %d бит, входов %d, повторов %d, пар %d.\n",
+                    $seed, $bits, $count, $row['collisions'], $row['pairs']);
             }
-            $repeats = $count - count($seen);
-            $pairCounts[] = $pairs;
-            printf("seed=%d, входов %d, повторов %d, пар %d.\n", $seed, $count, $repeats, $pairs);
+            $pairCounts[] = $results[32]['sets']['random']['pairs'];
         }
 
         $total = array_sum($pairCounts);

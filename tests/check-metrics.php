@@ -52,7 +52,7 @@ try {
 
         $constant = static fn (string $input): string => str_repeat('0', intdiv($bits, 4));
         $c = Metrics::collisions($constant, $bits, 1, ['numbers' => ['name' => 'Восемь уникальных входов', 'count' => 8]]);
-        $check($c['sets']['numbers']['collisions'] === 7 && !$c['pass'], 'Неверный подсчёт коллизий.');
+        $check($c['sets']['numbers']['collisions'] === 7 && $c['sets']['numbers']['pairs'] === 28 && !$c['pass'], 'Неверный подсчёт коллизий.');
         $check($c['sets']['numbers']['expected'] === 64 / 2 / (2 ** $bits), 'Неверное ожидание коллизий.');
 
         $zero = Metrics::distribution($constant, $bits, 1, 256);
@@ -70,6 +70,30 @@ try {
         $d = Metrics::distribution($balanced, $bits, 1, 256);
         $check($d['hexChi'] === 0.0 && $d['bitChi'] === 0.0 && $d['binChi'] === 0.0
             && min($d['probabilities']) === 0.5 && max($d['probabilities']) === 0.5 && $d['pass'], 'Неверные частоты на равномерной калибровке.');
+    }
+    // Проверяем, что семейство считается одним проходом без изменения результатов.
+    foreach (['avalanche', 'collisions', 'distribution'] as $kind) {
+        $calls = 0;
+        $full = static function (string $input) use (&$calls): string {
+            $calls++;
+            return md5($input);
+        };
+        $sets = ['numbers' => ['name' => '256 входов', 'count' => 256]];
+        $family = match ($kind) {
+            'avalanche' => Metrics::avalancheWidths($full, [32, 128], 1, 128),
+            'collisions' => Metrics::collisionWidths($full, [32, 128], 1, $sets),
+            'distribution' => Metrics::distributionWidths($full, [32, 128], 1, 256),
+        };
+        $check($calls === ($kind === 'avalanche' ? 512 : 256), 'Семейство пересчитывает полный хеш.');
+        foreach ([32, 128] as $bits) {
+            $prefix = static fn (string $input): string => substr(md5($input), 0, intdiv($bits, 4));
+            $single = match ($kind) {
+                'avalanche' => Metrics::avalanche($prefix, $bits, 1, 128),
+                'collisions' => Metrics::collisions($prefix, $bits, 1, $sets),
+                'distribution' => Metrics::distribution($prefix, $bits, 1, 256),
+            };
+            $check($family[$bits] === $single, 'Расхождение общего и отдельного измерения: ' . $kind . ', ' . $bits);
+        }
     }
     try {
         Metrics::distribution(static fn (string $input): string => 'INVALID', 32, 1, 1);

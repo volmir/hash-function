@@ -31,11 +31,9 @@ try {
             $skipped++;
             continue;
         }
-        checkCommand([$vector['input'], '32'], 0, $vector['hash32'] . "\n", false);
-        checkCommand([$vector['input'], '128'], 0, $vector['hash128'] . "\n", false);
         checkCommand([$vector['input']], 0, $vector['hash128'] . "\n", false);
     }
-    foreach ([[], ['abc', '64'], ['abc', ''], ['abc', '32', 'extra']] as $arguments) {
+    foreach ([[], ['abc', '32'], ['abc', '64'], ['abc', '128'], ['abc', '48'], ['abc', ''], ['abc', '32', 'extra']] as $arguments) {
         checkCommand($arguments, 2, '', true);
     }
     echo "Проверено вызовов: $checks; пропущено векторов: $skipped.\n";

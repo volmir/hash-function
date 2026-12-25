@@ -19,14 +19,11 @@ function studyAlgorithms(int $bits): array
 {
     $hash = new SimpleHash();
     $bytes = intdiv($bits, 8);
-    $algorithms = $bits === 32
-        ? [
-            'SimpleHash32' => static fn (string $input): string => hex2bin($hash->get32bit($input)),
-            'SimpleHash128/32' => static fn (string $input): string => hex2bin(substr($hash->get128bit($input), 0, 8)),
-        ]
-        : ['SimpleHash128' => static fn (string $input): string => hex2bin($hash->get128bit($input))];
-
-    $references = $bits === 32 ? ['crc32b', 'xxh32', 'md5', 'sha256'] : ['md5', 'sha256'];
+    $name = $bits === 32 ? 'SimpleHash128/32' : 'SimpleHash128';
+    $algorithms = [$name => static fn (string $input): string => substr(hex2bin($hash->get128bit($input)), 0, $bytes)];
+    $references = $bits === 32
+        ? ['crc32b', 'xxh32', 'md5', 'sha256']
+        : ['xxh128', 'md5', 'sha256'];
     foreach ($references as $name) {
         if (!in_array($name, hash_algos(), true)) {
             fwrite(STDERR, "Эталон $name отсутствует, пропуск.\n");

@@ -2,86 +2,55 @@
 
 namespace Security;
 
-use InvalidArgumentException;
+use GMP;
 use RuntimeException;
 
-class Inverse
+// Обращение только биективных арифметических операций, не публичного хеша.
+final class Inverse
 {
-    private int $roundMultiplier;
-    private array $avalancheMultipliers = [];
+    private GMP $modulus;
+    private GMP $multiplier;
+    private array $finalMultipliers = [];
 
-    // Получаем уже сверенное зеркало и вычисляем обратные множители без хардкода.
     public function __construct(private Mirror $mirror)
     {
-        $this->roundMultiplier = $this->inverseOdd(Mirror::ODD_PRIME);
-        foreach (Mirror::AVALANCHE_MULTIPLIERS as $multiplier) {
-            $this->avalancheMultipliers[] = $this->inverseOdd($multiplier);
+        $this->modulus = gmp_pow(2, Mirror::WIDTH);
+        $this->multiplier = $this->inverseOdd(Mirror::MULTIPLIER);
+        foreach (Mirror::FINAL_MULTIPLIERS as $hex) {
+            $this->finalMultipliers[] = $this->inverseOdd($hex);
         }
     }
 
-    // Прямо: mul32(x, a). Обратно: mul32(y, b), где a*b = 1 mod 2^32.
-    public function inverseOdd(int $multiplier): int
+    private function inverseOdd(string $hex): GMP
     {
-        if ($multiplier < 1 || $multiplier > Mirror::MASK32 || ($multiplier & 1) === 0) {
-            throw new InvalidArgumentException('Множитель должен быть нечётным 32-битным числом.');
-        }
-
-        // Для нечётного a число b=1 верно mod 2. Поправка b*(2-a*b)
-        // удваивает число верных битов: 1 → 2 → 4 → 8 → 16 → 32.
-        $inverse = 1;
-        for ($step = 0; $step < 5; $step++) {
-            $correction = (2 - $this->mirror->mul32($multiplier, $inverse)) & Mirror::MASK32;
-            $inverse = $this->mirror->mul32($inverse, $correction);
-        }
-        if ($this->mirror->mul32($multiplier, $inverse) !== 1) {
-            throw new RuntimeException('Ошибка вычисления обратного множителя.');
+        $inverse = gmp_invert(gmp_init($hex, 16), $this->modulus);
+        if ($inverse === false) {
+            throw new RuntimeException('Множитель не обратим.');
         }
         return $inverse;
     }
 
-    // Прямо: y = x ^ (x >> k). Обратно: x = y ^ (y >> k) ^ (y >> 2k) ^ …
-    public function undoXorShift(int $value, int $bits): int
+    private function undoXorShift(GMP $value, int $bits): GMP
     {
-        if ($bits < 1 || $bits > 31) {
-            throw new InvalidArgumentException('Сдвиг должен быть от 1 до 31.');
-        }
         $state = $value;
-        for ($shift = $bits; $shift < 32; $shift += $bits) {
-            $state ^= $value >> $shift;
+        for ($shift = $bits; $shift < Mirror::WIDTH; $shift += $bits) {
+            $state = gmp_xor($state, $this->mirror->shift($value, $shift));
         }
         return $state;
     }
 
-    // Прямо: rotl32(x, k). Обратно: вращаем вправо, сохраняя все биты.
-    public function rotr32(int $value, int $bits): int
+    public function round(GMP $state, int $byte): GMP
     {
-        if ($bits < 1 || $bits > 31) {
-            throw new InvalidArgumentException('Поворот должен быть от 1 до 31.');
-        }
-        return ($value >> $bits) | (($value << (32 - $bits)) & Mirror::MASK32);
+        $state = $this->undoXorShift($state, Mirror::ROUND_SHIFT);
+        return gmp_xor(gmp_mod(gmp_mul($state, $this->multiplier), $this->modulus), $byte);
     }
 
-    // Прямо: умножение → поворот → XOR со сдвигом. Обращаем в обратном порядке.
-    public function round(int $state): int
+    public function avalanche(GMP $state): GMP
     {
-        $state = $this->undoXorShift($state, Mirror::XOR_SHIFT_BITS);
-        $state = $this->rotr32($state, Mirror::ROTATION_BITS);
-        return $this->mirror->mul32($state, $this->roundMultiplier);
-    }
-
-    // Прямо: round(state ^ byte). Обратно: обратный раунд и повторный XOR байта.
-    public function absorbByte(int $state, int $byte): int
-    {
-        return $this->round($state) ^ $byte;
-    }
-
-    // Прямо: пары «XOR со сдвигом → умножение». Обращаем пары и раунды с конца.
-    public function avalanche(int $state): int
-    {
-        for ($round = Mirror::AVALANCHE_ROUNDS - 1; $round >= 0; $round--) {
-            for ($step = count(Mirror::AVALANCHE_SHIFTS) - 1; $step >= 0; $step--) {
-                $state = $this->mirror->mul32($state, $this->avalancheMultipliers[$step]);
-                $state = $this->undoXorShift($state, Mirror::AVALANCHE_SHIFTS[$step]);
+        for ($round = 0; $round < Mirror::ROUNDS; $round++) {
+            for ($step = count(Mirror::FINAL_SHIFTS) - 1; $step >= 0; $step--) {
+                $state = gmp_mod(gmp_mul($state, $this->finalMultipliers[$step]), $this->modulus);
+                $state = $this->undoXorShift($state, Mirror::FINAL_SHIFTS[$step]);
             }
         }
         return $state;

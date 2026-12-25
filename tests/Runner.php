@@ -9,7 +9,7 @@ use Throwable;
 class Runner
 {
     private const LEVELS = [
-        1 => ['Смоук', 'Формат 8/32 hex и совпадение с эталонными векторами.'],
+        1 => ['Смоук', 'Формат 32 hex и совпадение с эталонными векторами.'],
         2 => ['Детерминизм', 'Повторные вызовы должны давать одинаковый хеш одного входа.'],
         3 => ['Лавина', 'Изменение выходных битов при перевороте одного входного бита.'],
         4 => ['Коллизии', 'Число коллизий рядом с ожиданием по парадоксу дней рождения.'],
@@ -25,9 +25,9 @@ class Runner
         1 => 'Формат и эталоны должны совпасть, включая ведущие нули; это проверка работоспособности.',
         2 => 'Все сравнения должны совпасть; повтор, новый экземпляр и порядок не должны влиять на результат.',
         3 => 'Идеал: среднее 50%, каждый бит 0,50. Норма: среднее и все биты 0,45…0,55; иначе ПЛОХО. Последний символ здесь означает последний байт.',
-        4 => 'Считаем повторные выходы на уникальных входах; ожидание n²/(2·2^bits). Норма: не больше 2·ожидание + 5. Малое ожидание ничего не доказывает.',
+        4 => 'Считаем повторные выходы и попарные коллизии на уникальных входах; ожидание n²/(2·2^bits). Норма: не больше 2·ожидание + 5. Малое ожидание ничего не доказывает.',
         5 => 'Меньше χ² — ближе к равномерности. Порог df + 6√(2df) + 18 — учебный ориентир, не точный p-value; превышение означает ПЛОХО.',
-        6 => 'Все строки измерены на одинаковых данных. Слабые эталоны — наблюдение; код провала определяется результатами SimpleHash 32 бит.',
+        6 => 'Все строки измерены на одинаковых данных. Слабые эталоны — наблюдение; код провала определяется результатами 32-битного диагностического префикса SimpleHash128.',
     ];
 
     // Разбираем опции и запускаем уровни по порядку, сохраняя итоговый код возврата.
@@ -136,6 +136,17 @@ class Runner
     private function measure(string $name, string $kind, callable $hash, int $bits): array
     {
         $key = $name . ':' . $kind;
+        if (!isset($this->measurements[$key]) && in_array($name, ['SimpleHash128/32', 'SimpleHash128'], true)) {
+            $full = (new SimpleHash())->get128bit(...);
+            $all = match ($kind) {
+                'avalanche' => Metrics::avalancheWidths($full, [32, 128], $this->seed),
+                'collisions' => Metrics::collisionWidths($full, [32, 128], $this->seed),
+                'distribution' => Metrics::distributionWidths($full, [32, 128], $this->seed),
+            };
+            foreach ($all as $width => $result) {
+                $this->measurements[($width === 32 ? 'SimpleHash128/32' : 'SimpleHash128') . ':' . $kind] = $result;
+            }
+        }
         if (!isset($this->measurements[$key])) {
             $this->measurements[$key] = match ($kind) {
                 'avalanche' => Metrics::avalanche($hash, $bits, $this->seed),
@@ -146,12 +157,12 @@ class Runner
         return $this->measurements[$key];
     }
 
-    // Оба варианта используют тот же код измерений; отличаются только вызов и ширина выхода.
+    // Единственная публичная функция и диагностический префикс, только для тестов.
     private function ourHashes(): array
     {
         $hash = new SimpleHash();
         return [
-            'SimpleHash32' => ['hash' => [$hash, 'get32bit'], 'bits' => 32],
+            'SimpleHash128/32' => ['hash' => static fn (string $input): string => substr($hash->get128bit($input), 0, 8), 'bits' => 32],
             'SimpleHash128' => ['hash' => [$hash, 'get128bit'], 'bits' => 128],
         ];
     }
@@ -161,7 +172,7 @@ class Runner
     {
         $hash = new SimpleHash();
         $algorithms = [
-            'SimpleHash32' => [$hash, 'get32bit'],
+            'SimpleHash128/32' => static fn (string $input): string => substr($hash->get128bit($input), 0, 8),
         ];
         $available = array_fill_keys(hash_algos(), true);
         foreach (['crc32b', 'fnv1a32', 'murmur3a', 'xxh32', 'md5', 'sha256'] as $algorithm) {
@@ -186,7 +197,7 @@ class Runner
             if (!$pass) {
                 $weak[] = $name;
             }
-            if ($name === 'SimpleHash32') {
+            if ($name === 'SimpleHash128/32') {
                 $ownPass = $pass;
             }
             foreach (['any' => 'Любой байт', 'last' => 'Последний байт'] as $scenario => $label) {
@@ -195,8 +206,8 @@ class Runner
                     sprintf('%.4f', $a['min']), sprintf('%.4f', $a['max']), $a['pass'] ? 'НОРМА' : 'ПЛОХО'];
             }
             foreach ($collisions['sets'] as $c) {
-                $collisionRows[] = [$name, $c['name'], (string) $c['count'], (string) $c['collisions'],
-                    sprintf('%.5g', $c['expected']), sprintf('%.2f', $c['limit']), $c['pass'] ? 'НОРМА' : 'ПЛОХО'];
+                $collisionRows[] = [$name, $c['name'], (string) $c['count'], (string) $c['collisions'], (string) $c['pairs'],
+                    sprintf('%.5g', $c['expectedPairs']), sprintf('%.2f', $c['limit']), $c['pass'] ? 'НОРМА' : 'ПЛОХО'];
             }
             $distributionRows[] = [$name, sprintf('%.2f', $distribution['hexChi']),
                 sprintf('%.2f', $distribution['positionChi']), sprintf('%.2f', $distribution['bitChi']),
@@ -214,8 +225,8 @@ class Runner
         echo 'Норма: среднее 45…55%, все вероятности 0,45…0,55.' . PHP_EOL;
 
         echo PHP_EOL . 'Коллизии на уникальных входах: наблюдение рядом с ожиданием.' . PHP_EOL;
-        $this->printTable(['Алгоритм', 'Набор', 'Входов', 'Коллизии', 'Ожидание', 'Порог', 'Оценка'],
-            $collisionRows, [2, 3, 4, 5]);
+        $this->printTable(['Алгоритм', 'Набор', 'Входов', 'Повторы', 'Пары', 'Ожидание пар', 'Порог', 'Оценка'],
+            $collisionRows, [2, 3, 4, 5, 6]);
         echo 'Ожидание E = n²/(2·2^32); порог = 2E+5. Малое ожидание ничего не доказывает.' . PHP_EOL;
 
         echo PHP_EOL . 'Распределение: χ² и учебные пороги в строке «Порог».' . PHP_EOL;
@@ -228,7 +239,7 @@ class Runner
 
         echo PHP_EOL . 'Общая оценка по выбранным ориентирам.' . PHP_EOL;
         $this->printTable(['Алгоритм', 'Лавина', 'Коллизии', 'Распределение', 'Итог'], $summaryRows);
-        echo 'Вывод: SimpleHash 32 бит ' . ($ownPass ? 'прошёл выбранные ориентиры.' : 'не прошёл выбранные ориентиры.')
+        echo 'Вывод: диагностический префикс SimpleHash128/32 ' . ($ownPass ? 'прошёл выбранные ориентиры.' : 'не прошёл выбранные ориентиры.')
             . ' Слабости по выбранным критериям: ' . ($weak === [] ? 'не обнаружены' : implode(', ', $weak))
             . '. Криптостойкость из этих результатов не следует.' . PHP_EOL;
         return $ownPass;
@@ -328,8 +339,8 @@ class Runner
         foreach ($this->ourHashes() as $name => $algorithm) {
             $result = $this->measure($name, 'collisions', $algorithm['hash'], $algorithm['bits']);
             foreach ($result['sets'] as $row) {
-                printf("%s, %s: n=%d, коллизий %d, ожидается %.6g, порог %.2f — %s\n",
-                    $name, $row['name'], $row['count'], $row['collisions'], $row['expected'], $row['limit'],
+                printf("%s, %s: n=%d, повторов %d, пар %d, ожидание пар %.6g, порог %.2f — %s\n",
+                    $name, $row['name'], $row['count'], $row['collisions'], $row['pairs'], $row['expectedPairs'], $row['limit'],
                     $row['pass'] ? 'НОРМА' : 'ПЛОХО');
             }
             $pass = $pass && $result['pass'];
@@ -377,27 +388,18 @@ class Runner
             }
         };
         foreach ($inputs as $index => $input) {
-            foreach (['get32bit' => 'hash32', 'get128bit' => 'hash128'] as $method => $key) {
-                $expected[$index][$method] = $hash->$method($input);
-                if (isset($vectors[$index])) {
-                    $check($expected[$index][$method], $vectors[$index][$key], 'Вектор ' . $index . ', ' . $method);
-                }
-                for ($repeat = 0; $repeat < 5; $repeat++) {
-                    $check($hash->$method($input), $expected[$index][$method], 'Повтор ' . $index . ', ' . $method);
-                    $check((new SimpleHash())->$method($input), $expected[$index][$method], 'Новый экземпляр ' . $index . ', ' . $method);
-                }
+            $expected[$index] = $hash->get128bit($input);
+            if (isset($vectors[$index])) {
+                $check($expected[$index], $vectors[$index]['hash128'], 'Вектор ' . $index);
+            }
+            for ($repeat = 0; $repeat < 5; $repeat++) {
+                $check($hash->get128bit($input), $expected[$index], 'Повтор ' . $index);
+                $check((new SimpleHash())->get128bit($input), $expected[$index], 'Новый экземпляр ' . $index);
             }
         }
-        $order = array_keys($inputs);
-        for ($i = count($order) - 1; $i > 0; $i--) {
-            $j = mt_rand(0, $i);
-            [$order[$i], $order[$j]] = [$order[$j], $order[$i]];
-        }
-        foreach ([array_reverse(array_keys($inputs)), $order] as $indices) {
-            foreach ($indices as $index) {
-                foreach (['get128bit', 'get32bit'] as $method) {
-                    $check($hash->$method($inputs[$index]), $expected[$index][$method], 'Порядок ' . $index . ', ' . $method);
-                }
+        foreach ([array_reverse(array_keys($inputs)), array_keys($inputs)] as $order) {
+            foreach ($order as $index) {
+                $check($hash->get128bit($inputs[$index]), $expected[$index], 'Порядок ' . $index);
             }
         }
         echo 'Результат: входов ' . count($inputs) . ', совпало ' . ($checks - $failed) . '/' . $checks
@@ -405,11 +407,11 @@ class Runner
         return $failed === 0;
     }
 
-    // Проверяем оба публичных метода на пустом, текстовом, бинарном и длинном входах из векторов.
+    // Проверяем единственный публичный метод на пустом, текстовом, бинарном и длинном входах из векторов.
     private function smoke(): bool
     {
-        if (PHP_INT_SIZE < 8) {
-            echo 'Результат: ПРОВАЛ — для арифметики алгоритма нужен 64-битный PHP.' . PHP_EOL;
+        if (PHP_VERSION_ID < 80500 || PHP_INT_SIZE < 8 || !extension_loaded('gmp')) {
+            echo 'Результат: ПРОВАЛ — для арифметики алгоритма нужен 64-битный PHP 8.5+ с GMP.' . PHP_EOL;
             return false;
         }
 
@@ -420,28 +422,24 @@ class Runner
         $matches = 0;
 
         foreach ($vectors as $vector) {
-            foreach (['get32bit' => ['hash32', 8], 'get128bit' => ['hash128', 32]] as $method => [$key, $length]) {
-                $checks++;
-                try {
-                    $actual = $hash->$method($vector['input']);
-                } catch (Throwable $error) {
-                    fwrite(STDERR, $vector['name'] . ', ' . $method . ': ' . $error->getMessage() . PHP_EOL);
-                    continue;
-                }
+            $checks++;
+            try {
+                $actual = $hash->get128bit($vector['input']);
+            } catch (Throwable $error) {
+                fwrite(STDERR, $vector['name'] . ': ' . $error->getMessage() . PHP_EOL);
+                continue;
+            }
 
-                if (is_string($actual) && preg_match('/\A[0-9a-f]{' . $length . '}\z/', $actual) === 1) {
-                    $formats++;
-                } else {
-                    fwrite(STDERR, $vector['name'] . ', ' . $method . ': неверный формат, получено '
-                        . var_export($actual, true) . PHP_EOL);
-                }
-
-                if ($actual === $vector[$key]) {
-                    $matches++;
-                } else {
-                    fwrite(STDERR, $vector['name'] . ', ' . $method . ': ожидалось '
-                        . $vector[$key] . ', получено ' . var_export($actual, true) . PHP_EOL);
-                }
+            if (preg_match('/\A[0-9a-f]{32}\z/', $actual) === 1) {
+                $formats++;
+            } else {
+                fwrite(STDERR, $vector['name'] . ': неверный формат: ' . $actual . PHP_EOL);
+            }
+            if ($actual === $vector['hash128']) {
+                $matches++;
+            } else {
+                fwrite(STDERR, $vector['name'] . ': ожидалось ' . $vector['hash128']
+                    . ', получено ' . $actual . PHP_EOL);
             }
         }
 

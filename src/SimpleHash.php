@@ -2,154 +2,65 @@
 
 namespace Hash;
 
-// Учебный хеш по байтам; криптостойкость не предполагается.
+use GMP;
+use RuntimeException;
+
+// Учебная функция: одно 192-битное состояние, один 128-битный хеш.
 class SimpleHash
 {
-    private const MASK32 = 0xFFFFFFFF;
-    private const ODD_PRIME = 0xA7D46BAD;
-    private const ROTATION_BITS = 13;
-    private const XOR_SHIFT_BITS = 15;
-    // Один раунд финализатора содержит две пары «XOR со сдвигом + умножение».
+    public const STATE_BITS = 192;
     public const AVALANCHE_ROUNDS = 2;
-    private const AVALANCHE_SHIFTS = [16, 13];
-    private const AVALANCHE_MULTIPLIERS = [0xD59B4E93, 0xA3C79B5D];
-    private const INITIAL_STATES = [
-        0x73A4D1B7,
-        0xC5E92F83,
-        0x1D8B6A59,
-        0xE2F47C31,
-    ];
 
-    // Поглощаем каждый байт в двух дорожках, чтобы смешать их в финале.
-    public function get32bit(string $str): string
+    private const INITIAL = 'c22ae652fc34e72cdb3bdf606486a929f5d10f871d50750f';
+    private const MULTIPLIER = 'ae4e8234dbb032dd501a347207de3d91469435e2842ac221';
+    private const FINAL_MULTIPLIERS = ['3480e6f70000f66adde56f0f8fe14ee000f63d532b72e3bb', '4e4cd245b2f6f30efa709fdcb8c41c423b1383b3f99a4911'];
+    private const ROUND_SHIFT = 91;
+    private const FINAL_SHIFTS = [95, 77];
+
+    // Параметры GMP неизменяемы при вычислении: функции gmp_* возвращают новые значения.
+    private static ?array $parameters = null;
+
+    public function __construct()
     {
-        $first = $this->initState(0);
-        $second = $this->initState(1);
-        $length = strlen($str);
-
-        for ($i = 0; $i < $length; $i++) {
-            $byte = ord($str[$i]);
-            $first = $this->absorbByte($first, $byte);
-            $second = $this->absorbByte($second, $byte);
+        if (!extension_loaded('gmp')) {
+            throw new RuntimeException('SimpleHash требует PHP с расширением GMP.');
         }
-
-        // Берём одно 32-битное слово из двух состояний и учитываем длину.
-        $mixed = ($first + $this->rotl32($second, 7)) & self::MASK32;
-
-        return $this->toHex($this->mixFinal($mixed, $length));
+        if (self::$parameters === null) {
+            self::$parameters = [
+                'initial' => gmp_init(self::INITIAL, 16),
+                'multiplier' => gmp_init(self::MULTIPLIER, 16),
+                'mask' => gmp_init(str_repeat('f', 48), 16),
+                'outputMask' => gmp_init(str_repeat('f', 32), 16),
+                'roundPower' => gmp_pow(2, self::ROUND_SHIFT),
+                'finalPowers' => array_map(static fn (int $bits): GMP => gmp_pow(2, $bits), self::FINAL_SHIFTS),
+                'finalMultipliers' => array_map(static fn (string $hex): GMP => gmp_init($hex, 16), self::FINAL_MULTIPLIERS),
+                'foldPower' => gmp_pow(2, 128),
+            ];
+        }
     }
 
-    // Смешиваем четыре состояния с разными началами перед их финализацией.
     public function get128bit(string $str): string
     {
-        $state1 = $this->initState(0);
-        $state2 = $this->initState(1);
-        $state3 = $this->initState(2);
-        $state4 = $this->initState(3);
+        $p = self::$parameters;
+        $state = $p['initial'];
         $length = strlen($str);
 
+        // Один обратимый при известном байте раунд над целым 192-битным словом.
         for ($i = 0; $i < $length; $i++) {
-            $byte = ord($str[$i]);
-            $state1 = $this->absorbByte($state1, $byte);
-            $state2 = $this->absorbByte($state2, $byte);
-            $state3 = $this->absorbByte($state3, $byte);
-            $state4 = $this->absorbByte($state4, $byte);
+            $state = gmp_and(gmp_mul(gmp_xor($state, ord($str[$i])), $p['multiplier']), $p['mask']);
+            $state = gmp_xor($state, gmp_div_q($state, $p['roundPower']));
         }
 
-        // Для обратной связи сохраняем состояния до перекрёстного смешивания.
-        // XOR с состояниями после смешивания позволил бы решать четыре дорожки
-        // независимо (около 4 * 2^32 переборов); исходные состояния связывают уравнения.
-        // Эта связь сама по себе не доказывает стойкость порядка 2^128.
-        $original1 = $state1;
-        $original2 = $state2;
-        $original3 = $state3;
-        $original4 = $state4;
-
-        // Сложение связывает соседей через переносы; маска сохраняет арифметику mod 2^32.
-        $state1 = ($state1 + $this->rotl32($state2, 7)) & self::MASK32;
-        $state2 = ($state2 + $this->rotl32($state3, 11)) & self::MASK32;
-        $state3 = ($state3 + $this->rotl32($state4, 17)) & self::MASK32;
-        $state4 = ($state4 + $this->rotl32($state1, 23)) & self::MASK32;
-
-        // XOR с поворотом распространяет влияние всех четырёх состояний на каждую часть.
-        $state1 ^= $this->rotl32($state3, 13);
-        $state2 ^= $this->rotl32($state4, 19);
-        $state3 ^= $this->rotl32($state1, 7);
-        $state4 ^= $this->rotl32($state2, 11);
-
-        return $this->toHex($this->feedForward($this->mixFinal($state1, $length), $original1))
-            . $this->toHex($this->feedForward($this->mixFinal($state2, $length), $original2))
-            . $this->toHex($this->feedForward($this->mixFinal($state3, $length), $original3))
-            . $this->toHex($this->feedForward($this->mixFinal($state4, $length), $original4));
-    }
-
-    // Задаём своё начальное значение для каждой 32-битной части.
-    private function initState(int $lane = 0): int
-    {
-        return self::INITIAL_STATES[$lane];
-    }
-
-    // Переносим старшие биты в младшие, сохраняя все 32 бита состояния.
-    private function rotl32(int $state, int $bits): int
-    {
-        return (($state << $bits) & self::MASK32) | ($state >> (32 - $bits));
-    }
-
-    // Разбиваем первый множитель на половины: произведения меньше 2^48 и остаются int.
-    private function mul32(int $a, int $b): int
-    {
-        $low = (($a & 0xFFFF) * $b) & self::MASK32;
-        $high = (((($a >> 16) * $b) & 0xFFFF) << 16) & self::MASK32;
-
-        return ($low + $high) & self::MASK32;
-    }
-
-    // Подмешиваем байт через обратимый XOR перед перемешиванием состояния.
-    private function absorbByte(int $state, int $byte): int
-    {
-        return $this->round($state ^ $byte);
-    }
-
-    // Нечётный множитель, вращение и XOR со сдвигом дают биективный раунд.
-    private function round(int $state): int
-    {
-        $state = $this->rotl32($this->mul32($state, self::ODD_PRIME), self::ROTATION_BITS);
-        $state ^= $state >> self::XOR_SHIFT_BITS;
-
-        return $state;
-    }
-
-    // Учитываем длину в байтах и перемешиваем состояние без обратной связи.
-    private function mixFinal(int $state, int $length): int
-    {
-        return $this->avalanche($state ^ ($length & self::MASK32));
-    }
-
-    // Возвращаем в выход исходное состояние через XOR с финализованным значением.
-    private function feedForward(int $mixed, int $original): int
-    {
-        return $mixed ^ $original;
-    }
-
-    // Рассеиваем влияние каждого входного бита по всему 32-битному состоянию.
-    private function avalanche(int $state): int
-    {
+        $state = gmp_xor($state, $length);
         for ($round = 0; $round < self::AVALANCHE_ROUNDS; $round++) {
-            foreach (self::AVALANCHE_SHIFTS as $step => $shift) {
-                // Сдвиг с XOR переносит влияние старших битов вниз, не теряя их.
-                $state ^= $state >> $shift;
-                // Умножение переносит влияние младших битов вверх через переносы.
-                $state = $this->mul32($state, self::AVALANCHE_MULTIPLIERS[$step]);
+            foreach ($p['finalPowers'] as $step => $power) {
+                $state = gmp_xor($state, gmp_div_q($state, $power));
+                $state = gmp_and(gmp_mul($state, $p['finalMultipliers'][$step]), $p['mask']);
             }
         }
 
-        return $state;
+        // XOR с верхними 64 битами и проекция на младшие 128: ровно 2^64 состояний на выход.
+        $state = gmp_and(gmp_xor($state, gmp_div_q($state, $p['foldPower'])), $p['outputMask']);
+        return str_pad(gmp_strval($state, 16), 32, '0', STR_PAD_LEFT);
     }
-
-    // Сохраняем ведущие нули и единый формат нижнего регистра.
-    private function toHex(int $state): string
-    {
-        return sprintf('%08x', $state);
-    }
-
 }
